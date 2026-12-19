@@ -105,6 +105,22 @@ alp_add_git_repository(renderer_static_data URL https://github.com/AlpineMapsOrg
 alp_add_git_repository(alpineapp_fonts URL https://github.com/AlpineMapsOrg/fonts.git COMMITISH v24.02 DO_NOT_ADD_SUBPROJECT)
 alp_add_git_repository(doc URL https://github.com/AlpineMapsOrg/documentation.git COMMITISH origin/main DO_NOT_ADD_SUBPROJECT DESTINATION_PATH extern/doc)
 
+# MSDF glyph atlases are generated at runtime from the ttf rather than shipped as a baked
+# png/json pair. Core only: the ext half exists to read font files through FreeType, and the
+# outlines come from the stb_truetype that nucleus already parses that same font with.
+set(MSDFGEN_CORE_ONLY ON CACHE BOOL "" FORCE)
+set(MSDFGEN_BUILD_STANDALONE OFF CACHE BOOL "" FORCE)
+set(MSDFGEN_USE_VCPKG OFF CACHE BOOL "" FORCE)
+set(MSDFGEN_USE_SKIA OFF CACHE BOOL "" FORCE)
+set(MSDFGEN_INSTALL OFF CACHE BOOL "" FORCE)
+
+# Must match the rest of the build. msdfgen defaults this OFF, which on MSVC means /MT while
+# everything here is /MD: msdfgen then has its own heap, and a Shape whose contour vector was
+# allocated inside msdfgen is freed by the inlined destructor in our translation unit, through the
+# other CRT. That aborts in operator delete.
+set(MSDFGEN_DYNAMIC_RUNTIME ON CACHE BOOL "" FORCE)
+alp_add_git_repository(msdfgen URL https://github.com/Chlumsky/msdfgen.git COMMITISH v1.12)
+
 
 if (ANDROID)
     alp_add_git_repository(android_openssl URL https://github.com/KDAB/android_openssl.git COMMITISH origin/master DO_NOT_ADD_SUBPROJECT)

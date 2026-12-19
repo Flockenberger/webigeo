@@ -31,6 +31,20 @@ set(SOURCES
     track/TrackRenderer.h track/TrackRenderer.cpp
     atmosphere/AtmosphereRenderer.h atmosphere/AtmosphereRenderer.cpp
 	labels/LabelRenderer.h labels/LabelRenderer.cpp
+	labels/LabelTypes.h
+	labels/MsdfFontAtlas.h labels/MsdfFontAtlas.cpp
+	labels/placement/LabelPlacementStrategy.h
+	labels/placement/PlacementStats.h
+	labels/placement/NaivePlacementStrategy.h labels/placement/NaivePlacementStrategy.cpp
+	labels/placement/OnlineTemporalSolver.h labels/placement/OnlineTemporalSolver.cpp
+	labels/placement/BoundarySolver.h
+	labels/placement/MiqpBoundarySolver.h labels/placement/MiqpBoundarySolver.cpp
+	labels/placement/DepthBandBoundarySolver.h labels/placement/DepthBandBoundarySolver.cpp
+	labels/placement/OnlineTemporalPlacementStrategy.h labels/placement/OnlineTemporalPlacementStrategy.cpp
+	labels/placement/HybridPlacementStrategy.h labels/placement/HybridPlacementStrategy.cpp
+	labels/benchmark/BenchmarkMetrics.h labels/benchmark/BenchmarkMetrics.cpp
+	labels/benchmark/BenchmarkPath.h labels/benchmark/BenchmarkPath.cpp
+	labels/benchmark/LabelBenchmark.h labels/benchmark/LabelBenchmark.cpp
     overlay/OverlayRenderer.h overlay/OverlayRenderer.cpp
     overlay/Overlay.h
     overlay/HeightLinesOverlay.h overlay/HeightLinesOverlay.cpp
@@ -86,6 +100,8 @@ qt_add_resources(webgpu_engine "shaders"
         "${SHADER_BASE_DIR}/render_clouds.wgsl"
         "${SHADER_BASE_DIR}/upscale_clouds.wgsl"
 		"${SHADER_BASE_DIR}/render_labels.wgsl"
+		"${SHADER_BASE_DIR}/render_label_leaderlines.wgsl"
+		"${SHADER_BASE_DIR}/label_visibility.wgsl"
 
         "${SHADER_BASE_DIR}/overlays/height_lines.wgsl"
         "${SHADER_BASE_DIR}/overlays/texture_overlay.wgsl"
@@ -97,7 +113,7 @@ qt_add_resources(webgpu_engine "shaders"
         "${SHADER_BASE_DIR}/util/shared_config.wgsl"
     )
 
-target_link_libraries(webgpu_engine PUBLIC nucleus Qt::Core webgpu)
+target_link_libraries(webgpu_engine PUBLIC nucleus Qt::Core webgpu msdfgen::msdfgen-core)
 target_include_directories(webgpu_engine PRIVATE .)
 
 target_compile_definitions(webgpu_engine PUBLIC ALP_SHADER_DIR_WEBGPU_ENGINE="${CMAKE_CURRENT_SOURCE_DIR}/shaders/")

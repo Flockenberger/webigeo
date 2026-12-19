@@ -167,8 +167,10 @@ void Context::internal_initialise()
         m_overlay_renderer->init(*this);
     if (m_track_renderer)
         m_track_renderer->init(webgpu_ctx());
-    if (m_label_renderer)
+    if (m_label_renderer) {
         m_label_renderer->init(webgpu_ctx());
+        m_label_renderer->set_aabb_decorator(aabb_decorator());
+    }
     // if (m_ortho_layer)
     //     m_ortho_layer->init();
 }

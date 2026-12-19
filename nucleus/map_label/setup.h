@@ -36,7 +36,7 @@ struct SchedulerHolder {
     TileLoadServicePtr tile_service;
 };
 
-SchedulerHolder scheduler(TileLoadServicePtr tile_service, const tile::utils::AabbDecoratorPtr& aabb_decorator, const DataQuerierPtr& data_querier, QThread* thread = nullptr)
+inline SchedulerHolder scheduler(TileLoadServicePtr tile_service, const tile::utils::AabbDecoratorPtr& aabb_decorator, const DataQuerierPtr& data_querier, QThread* thread = nullptr)
 {
     Scheduler::Settings settings;
     settings.max_zoom_level = 18;

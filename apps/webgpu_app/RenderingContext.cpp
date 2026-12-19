@@ -22,6 +22,7 @@
 #include "RenderingContext.h"
 
 #include "nucleus/DataQuerier.h"
+//#include "nucleus/map_label/setup.h"
 #include "nucleus/tile/SchedulerDirector.h"
 #include "nucleus/tile/Texture3DScheduler.h"
 #include "nucleus/tile/TileLoadService.h"
@@ -85,6 +86,13 @@ RenderingContext::RenderingContext()
             { .tile_resolution = webgpu_engine::clouds::TILE_RESOLUTION_XY, .max_zoom_level = 10, .gpu_quad_limit = 1024 });
         m_cloud_scheduler_holder.scheduler->set_gpu_quad_limit(webgpu_engine::clouds::LOADED_TILE_LIMIT);
         m_scheduler_director->check_in("cloud", m_cloud_scheduler_holder.scheduler);
+
+        auto label_service = std::make_unique<nucleus::tile::TileLoadService>(
+            "https://osm.cg.tuwien.ac.at/vector_tiles/poi_v1/", TilePattern::ZXY_yPointingSouth, "");
+        m_label_scheduler_holder
+            = nucleus::map_label::setup::scheduler(std::move(label_service), m_aabb_decorator, m_data_querier, m_scheduler_thread.get());
+        m_scheduler_director->check_in("map_label", m_label_scheduler_holder.scheduler);
+        m_label_scheduler_holder.scheduler->set_geometry_ram_cache(&m_geometry_scheduler_holder.scheduler->ram_cache());
     }
     m_geometry_scheduler_holder.scheduler->set_dataquerier(m_data_querier);
 
@@ -93,10 +101,12 @@ RenderingContext::RenderingContext()
         m_geometry_scheduler_holder.scheduler->set_network_reachability(n->reachability());
         m_ortho_scheduler_holder.scheduler->set_network_reachability(n->reachability());
         m_cloud_scheduler_holder.scheduler->set_network_reachability(n->reachability());
+        m_label_scheduler_holder.scheduler->set_network_reachability(n->reachability());
         // clang-format off
         connect(n, &QNetworkInformation::reachabilityChanged, m_geometry_scheduler_holder.scheduler.get(), &nucleus::tile::Scheduler::set_network_reachability);
         connect(n, &QNetworkInformation::reachabilityChanged, m_ortho_scheduler_holder.scheduler.get(),    &nucleus::tile::Scheduler::set_network_reachability);
         connect(n, &QNetworkInformation::reachabilityChanged, m_cloud_scheduler_holder.scheduler.get(),    &nucleus::tile::Scheduler::set_network_reachability);
+        connect(n, &QNetworkInformation::reachabilityChanged, m_label_scheduler_holder.scheduler.get(),    &nucleus::tile::Scheduler::set_network_reachability);
         // clang-format on
     }
 #ifdef ALP_ENABLE_THREADING
@@ -141,6 +151,11 @@ void RenderingContext::initialize(webgpu::Context& ctx)
     m_engine_context->set_label_renderer(label_renderer);
     label_renderer->set_dataquerier(m_data_querier);
 
+    connect(m_label_scheduler_holder.scheduler.get(),
+        &nucleus::map_label::Scheduler::gpu_tiles_updated,
+        label_renderer.get(),
+        &webgpu_engine::LabelRenderer::update_gpu_tiles_labels);
+
     connect(m_geometry_scheduler_holder.scheduler.get(),
         &nucleus::tile::GeometryScheduler::gpu_tiles_updated,
         m_engine_context->tile_mesh_renderer(),
@@ -153,7 +168,6 @@ void RenderingContext::initialize(webgpu::Context& ctx)
         &nucleus::tile::Texture3DScheduler::gpu_tiles_updated,
         m_engine_context->cloud_renderer(),
         &webgpu_engine::CloudRenderer::update_gpu_tiles_cloud);
-    //TODO: Add Label Renderer here for tile updating (later)
 
     nucleus::utils::thread::async_call(m_geometry_scheduler_holder.scheduler.get(), [this]() { m_geometry_scheduler_holder.scheduler->set_enabled(true); });
 
@@ -162,6 +176,8 @@ void RenderingContext::initialize(webgpu::Context& ctx)
         m_ortho_scheduler_holder.scheduler->set_texture_compression_algorithm(nucleus::utils::ColourTexture::Format::Uncompressed_RGBA);
         m_ortho_scheduler_holder.scheduler->set_enabled(true);
     });
+
+    nucleus::utils::thread::async_call(m_label_scheduler_holder.scheduler.get(), [this]() { m_label_scheduler_holder.scheduler->set_enabled(true); });
 
     // TODO do we need to connect some destroy signals? in gl app we do this:
 
@@ -199,11 +215,13 @@ void RenderingContext::destroy()
             m_geometry_scheduler_holder.scheduler.reset();
             m_ortho_scheduler_holder.scheduler.reset();
             m_cloud_scheduler_holder.scheduler.reset();
+            m_label_scheduler_holder.scheduler.reset();
         });
         nucleus::utils::thread::sync_call(m_geometry_scheduler_holder.tile_service.get(), [this]() {
             m_geometry_scheduler_holder.tile_service.reset();
             m_ortho_scheduler_holder.tile_service.reset();
             m_cloud_scheduler_holder.tile_service.reset();
+            m_label_scheduler_holder.tile_service.reset();
         });
         m_scheduler_thread->quit();
         m_scheduler_thread->wait(500); // msec
@@ -224,6 +242,8 @@ nucleus::tile::TileLoadService* RenderingContext::geometry_tile_load_service() {
 nucleus::tile::TextureScheduler* RenderingContext::ortho_scheduler() { return m_ortho_scheduler_holder.scheduler.get(); }
 
 nucleus::tile::Texture3DScheduler* RenderingContext::cloud_scheduler() { return m_cloud_scheduler_holder.scheduler.get(); }
+
+nucleus::map_label::Scheduler* RenderingContext::label_scheduler() { return m_label_scheduler_holder.scheduler.get(); }
 
 nucleus::tile::SchedulerDirector* RenderingContext::scheduler_director() { return m_scheduler_director.get(); }
 

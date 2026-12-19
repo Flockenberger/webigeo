@@ -1,7 +1,9 @@
-﻿#pragma once
+#pragma once
 
+#include <array>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -10,112 +12,46 @@
 #include <glm/glm.hpp>
 
 #include "nucleus/DataQuerier.h"
+#include "nucleus/camera/Definition.h"
+#include "nucleus/tile/DrawListGenerator.h"
+#include "nucleus/vector_tile/types.h"
 
 #include <webgpu/base/Buffer.h>
 #include <webgpu/base/Context.h>
 #include <webgpu/base/raii/BindGroup.h>
 #include <webgpu/base/raii/BindGroupLayout.h>
+#include <webgpu/base/raii/CombinedComputePipeline.h>
 #include <webgpu/base/raii/Pipeline.h>
 #include <webgpu/base/raii/RawBuffer.h>
 #include <webgpu/base/raii/Sampler.h>
 #include <webgpu/base/raii/Texture.h>
 #include <webgpu/base/raii/TextureView.h>
+#include <webgpu/base/timing/WebGpuTimer.h>
 #include <webgpu/webgpu.h>
 
-#include "UniformBufferObjects.h"
-
-//This initial implementation is, for now just CPU side and without tiles but is the "fallback" discussed
-//with Adam on 2026.06.12
+#include "LabelTypes.h"
+#include "MsdfFontAtlas.h"
+#include "webgpu/engine/UniformBufferObjects.h"
+#include "placement/HybridPlacementStrategy.h"
+#include "placement/LabelPlacementStrategy.h"
+#include "placement/NaivePlacementStrategy.h"
+#include "placement/OnlineTemporalPlacementStrategy.h"
 
 namespace webgpu_engine {
-
-// TODO: I should probably not just declare all these structs in the greater webgpu_engine context...
-// either move into own sub-namespace or inside class I guess
-
-struct LabelScreenRect {
-    glm::vec2 min, max;
-};
-
-// This simple char lookup approach didnt work because we have
-//"umlaute" which means they are not simply chars but wide chars (2byte)
-//so for the glyph lookup we need the actual codepoint instead
-struct LabelData {
-    std::string text;
-    std::vector<uint32_t> codepoints;
-    double lat = 0.0;
-    double lon = 0.0;
-    double csv_alt = 0.0; // raw altitude from the csv (will pro
-    glm::dvec3 world_pos_base; // ECEF position at csv_alt (no offset applied)
-    glm::dvec3 up;
-};
-
-struct GlyphMetrics {
-    glm::vec2 uv_min;
-    glm::vec2 uv_max;
-    glm::vec2 offset;   // pixel offset from pen origin
-    glm::vec2 size;     // glyph size in px at base size
-    float advance;      // horizontal advance in px at base size
-};
-
-struct alignas(16) GlyphInstance {
-                                // Writing down the offsets because man that has cost me time before
-    glm::vec2 screen_pos;       // offset  0, 8 bytes
-    glm::vec2 size;             // offset  8, 8 bytes
-    glm::vec2 uv_min;           // offset 16, 8 bytes
-    glm::vec2 uv_max;           // offset 24, 8 bytes
-    glm::vec4 color;            // offset 32, 16 bytes
-    float ndc_z;                // offset 48, 4 bytes
-    float view_dist = 0;        // offset 52
-    float _pad1 = 0;            // offset 56
-    float _pad2 = 0;            // offset 60
-};
-
-struct alignas(16) LabelParams {
-    float px_range = 4.0f;
-    float outline_width_px = 1.25f;
-    float terrain_fade_range_m = 50.0f;
-    float terrain_bias_m = 2.0f;
-    glm::vec4 outline_color = { 0.0f, 0.0f, 0.0f, 1.0f };
-};
-
-// This will later become useful (hopefully)
-// to be able to switch to the different modes for comparison in performance etc
-enum LabelRenderMode : uint8_t { NAIVE_CPU = 0, NAIVE_GPU /*... more to be defined later when I get to it*/ };
-
-enum LabelType : uint8_t { PEAK = 0, PLACE, /* I guess more to be defined*/};
 
 class LabelRenderer : public QObject {
     Q_OBJECT
 
 public:
-  
-    struct LabelParameters {
+    enum class TileInput {
+        Live,
+        Accumulate, // tiles are added, deletions wait
+        Frozen, // the label set stops changing
+    };
 
-        float label_scale = 0.6f;
-        float px_range = 4.0f;
-        //This one is a bit tricky to get right (since the its the up on the earth so not screen up)
-        //I'll use the label_vertical_offset_px for that one instead, but need to keep that in mind
-        float anchor_height_offset_m = 0.0f;
-        float label_vertical_offset_px = 40.0f;
-        float label_padding_px = 16.0f;
-        float occlusion_drop_threshold = 0.15f;
-        float outline_width_px = 0.5f;
-        float min_label_width_px = 18.0f;
-        
-        //(very) naive temporal coherence
-        bool temporal_coherence_enabled = false;
-        float temporal_bias = 2000.0f;
-
-        float distance_fade_start_m = 15000.0f;
-        float distance_fade_end_m = 30000.0f;
-
-        float fade_duration_s = 0.35f;
-        float terrain_fade_range_m = 50.0f; // distance over which a hidden label fades out
-        float terrain_bias_m = 2.0f;
-
-        glm::vec4 outline_color = { 0.0f, 0.0f, 0.0f, 1.0f };
-        glm::vec4 label_color = { 1.0f, 0.0f, 0.0f, 1.0f };
-        LabelRenderMode render_mode = NAIVE_CPU;
+    struct FrameTiming {
+        float frontier_ms = 0.0f;
+        float upload_ms = 0.0f;
     };
 
 private:
@@ -124,81 +60,207 @@ private:
     std::unique_ptr<webgpu::raii::GenericRenderPipeline> m_pipeline;
     std::unique_ptr<webgpu::raii::BindGroupLayout> m_label_bgl;
 
+    std::unique_ptr<webgpu::raii::GenericRenderPipeline> m_leader_line_pipeline;
+    std::unique_ptr<webgpu::raii::BindGroupLayout> m_leader_line_bgl;
+
     // Atlas resources
     std::unique_ptr<webgpu::raii::Texture> m_atlas_texture;
     std::unique_ptr<webgpu::raii::TextureView> m_atlas_view;
     std::unique_ptr<webgpu::raii::Sampler> m_atlas_sampler;
+    std::unique_ptr<webgpu::raii::Texture> m_icon_texture;
+    std::unique_ptr<webgpu::raii::TextureView> m_icon_view;
+    glm::uvec2 m_atlas_texture_size { 0, 0 };
     bool m_atlas_loaded = false;
 
     // Per-frame glyph instance storage buffer
     std::unique_ptr<webgpu::raii::RawBuffer<GlyphInstance>> m_instance_buffer;
     size_t m_instance_buffer_capacity = 0;
 
+    // Per-frame leader-line instance storage buffer
+    std::unique_ptr<webgpu::raii::RawBuffer<LeaderLineInstance>> m_leader_line_buffer;
+    size_t m_leader_line_buffer_capacity = 0;
+
     // Bind group for group(1): instance buffer + atlas + sampler
     std::unique_ptr<webgpu::raii::BindGroup> m_label_bind_group;
+    std::unique_ptr<webgpu::raii::BindGroup> m_leader_line_bind_group;
 
-    std::vector<LabelData> m_labels;
-    std::unordered_map<uint32_t, GlyphMetrics> m_glyph_map;
-    std::vector<GlyphInstance> m_cpu_instances;
+    std::unordered_map<nucleus::tile::Id, std::vector<LabelData>, nucleus::tile::Id::Hasher> m_tile_labels;
+    std::vector<const LabelData*> m_labels;
+    nucleus::tile::DrawListGenerator m_draw_list_generator;
+    FontAtlasMetrics m_atlas_metrics;
+    MsdfFontAtlas m_font_atlas;
+
+    PlacementOutput m_placement_output;
+
+    // Visibility probe: a compute pass measures how much of each label's in-place box is behind
+    // terrain, and the result is mapped back to the CPU for the next placement pass. Only one
+    // readback is ever in flight, so the ids that go with the values in the buffer stay unambiguous;
+    // that also paces the probe at roughly every other frame, which is far more often than a mode
+    // decision needs.
+    static constexpr size_t visibility_probe_capacity = 1024;
+
+    struct VisibilityProbeGpu {
+        glm::vec2 box_min { 0.0f };
+        glm::vec2 box_max { 0.0f };
+        float ndc_z = 0.0f;
+        float _pad0 = 0.0f;
+        float _pad1 = 0.0f;
+        float _pad2 = 0.0f;
+    };
+
+    struct VisibilityParams {
+        uint32_t count = 0;
+        uint32_t grid = 6;
+        uint32_t _pad0 = 0;
+        uint32_t _pad1 = 0;
+    };
+
+    std::unique_ptr<webgpu::raii::BindGroupLayout> m_visibility_bgl;
+    std::unique_ptr<webgpu::raii::CombinedComputePipeline> m_visibility_pipeline;
+    std::unique_ptr<webgpu::raii::RawBuffer<VisibilityProbeGpu>> m_visibility_probe_buffer;
+    std::unique_ptr<webgpu::raii::RawBuffer<VisibilityParams>> m_visibility_params_buffer;
+    std::unique_ptr<webgpu::raii::RawBuffer<float>> m_visibility_result_buffer;
+    std::unique_ptr<webgpu::raii::RawBuffer<float>> m_visibility_readback_buffer;
+    std::unique_ptr<webgpu::raii::BindGroup> m_visibility_bind_group;
+    std::vector<VisibilityProbeGpu> m_visibility_probe_staging;
+    std::vector<uint64_t> m_visibility_probe_ids;
+    std::unordered_map<uint64_t, float> m_label_visibility;
+    bool m_visibility_dispatched = false;
+    bool m_visibility_map_requested = false;
+
+    bool m_placement_fresh = false;
+
+    void dispatch_visibility_probe(const WGPUCommandEncoder& encoder, const WGPUBindGroup& depth_bind_group);
+    void collect_visibility_probe();
 
     std::unique_ptr<webgpu::raii::RawBuffer<LabelParams>> m_params_buffer;
 
-    LabelParameters m_label_parameters;
+    LabelAppearanceParameters m_appearance;
 
     std::shared_ptr<nucleus::DataQuerier> m_dataquerier;
 
-    //for cpu temporal coherence
-    std::unordered_set<const LabelData*> m_visible_last_frame;
-   
-    // persistent, current eased alpha per label
-    std::unordered_map<const LabelData*, float> m_label_alpha; 
+    // Only peaks for now; the rest of the pipeline already handles the other categories.
+    std::array<bool, label_type_count> m_enabled_types { false, true, false, false, false };
+
+    PlacementAlgorithm m_active_algorithm = PlacementAlgorithm::NAIVE_IN_PLACE;
+    std::array<std::unique_ptr<LabelPlacementStrategy>, 3> m_strategies;
+    NaivePlacementStrategy* m_naive_strategy = nullptr;
+    OnlineTemporalPlacementStrategy* m_online_temporal_strategy = nullptr;
+    HybridPlacementStrategy* m_hybrid_strategy = nullptr;
+
     std::chrono::steady_clock::time_point m_last_update_time {};
     bool m_has_last_update_time = false;
 
-    
+    // Benchmark control, see benchmark/LabelBenchmark.h. With a fixed time step a frame only places
+    // labels when armed, so one camera step is exactly one placement whatever else repaints.
+    struct DeferredTileUpdate {
+        std::vector<nucleus::vector_tile::PoiTile> new_tiles;
+        std::vector<nucleus::tile::Id> deleted_tiles;
+    };
+
+    std::optional<float> m_fixed_dt;
+    bool m_placement_armed = false;
+    uint64_t m_placement_serial = 0;
+    TileInput m_tile_input = TileInput::Live;
+    std::vector<DeferredTileUpdate> m_deferred_tile_updates;
+    size_t m_deferred_tiles_added = 0;
+    FrameTiming m_frame_timing;
+    const webgpu::raii::Texture* m_color_target = nullptr;
+    std::unique_ptr<webgpu::timing::WebGpuTimer> m_gpu_timer;
+    bool m_gpu_timing = false;
 
 public:
-    // Just here for debug/initial testing now
-    // this will eventually use the nucleus label things which
-    // are already there but need updating to work with msdf -> https://github.com/Chlumsky/msdfgen
-    void load_csv(const std::filesystem::path& path);
-    void load_atlas(const std::filesystem::path& atlas_png);
+    // Generates the glyph atlas from the ttf. Safe to call again: a rebuild keeps every glyph's
+    // metrics identical and only moves it in the texture, so label widths do not shift.
+    bool build_font_atlas();
 
-public:
     explicit LabelRenderer();
 
     void init(webgpu::Context& ctx);
 
-    void update(const uboCameraConfig& camera_ubo);
+    void update(const uboCameraConfig& camera_ubo, const nucleus::camera::Definition& camera);
 
     void draw(const WGPUCommandEncoder& command_encoder,
         const WGPUBindGroup& camera_bind_group,
         WGPUTextureView target_color_view,
-        const WGPUBindGroup& depth_bind_group);
+        const WGPUBindGroup& depth_bind_group,
+        const webgpu::raii::Texture* target_color_texture = nullptr);
 
-    LabelParameters& get_parameter() { return m_label_parameters; }
+    LabelAppearanceParameters& get_parameter() { return m_appearance; }
 
-    // Method to update the parameters in case they were changed in the label panel
     void update_gpu_params();
 
     void set_dataquerier(std::shared_ptr<nucleus::DataQuerier> data_querier);
+    void set_aabb_decorator(const nucleus::tile::utils::AabbDecoratorPtr& decorator) { m_draw_list_generator.set_aabb_decorator(decorator); }
 
+    void set_placement_algorithm(PlacementAlgorithm algorithm) { m_active_algorithm = algorithm; }
+
+    // Drops every strategy's accumulated fade, mode and row memory. Not needed when tiles change -
+    // strategy state is keyed by stable_id and survives that - but resetting the parameters while
+    // the state they produced is still around leaves the two disagreeing.
+    void invalidate_placement_state()
+    {
+        for (auto& strategy : m_strategies) {
+
+            if (strategy) {
+                strategy->invalidate();
+            }
+        }
+    }
+
+    PlacementAlgorithm placement_algorithm() const { return m_active_algorithm; }
+
+    // Which point of interest categories reach the placement algorithms at all. Applied here
+    // rather than per strategy so every algorithm is compared on the same set of labels.
+    std::array<bool, label_type_count>& enabled_types() { return m_enabled_types; }
+
+    MsdfFontAtlas& font_atlas() { return m_font_atlas; }
+
+    // Metrics for whichever algorithm is currently running, in the form all three report.
+    const PlacementStats& active_placement_stats() const
+    {
+        static const PlacementStats empty;
+        const auto& strategy = m_strategies[static_cast<size_t>(m_active_algorithm)];
+
+        return strategy ? strategy->placement_stats() : empty;
+    }
+
+    const FrameTiming& frame_timing() const { return m_frame_timing; }
+
+    void set_fixed_time_step(std::optional<float> dt);
+    void arm_placement() { m_placement_armed = true; }
+    uint64_t placement_serial() const { return m_placement_serial; }
+    void set_tile_input(TileInput input);
+    const std::vector<const LabelData*>& frame_labels() const { return m_labels; }
+
+    bool visibility_probe_busy() const { return m_visibility_dispatched; }
+    void pump_visibility_probe() { collect_visibility_probe(); }
+    void clear_visibility_measurements() { m_label_visibility.clear(); }
+
+    void set_keep_layout(bool keep);
+    const std::vector<TrackedLabel>& drawn_layout() const;
+
+    void set_gpu_timing(bool enabled);
+    webgpu::timing::WebGpuTimer* gpu_timer() { return m_gpu_timer.get(); }
+    const webgpu::raii::Texture* color_target() const { return m_color_target; }
+
+    NaivePlacementStrategy& naive_strategy() { return *m_naive_strategy; }
+    OnlineTemporalPlacementStrategy& online_temporal_strategy() { return *m_online_temporal_strategy; }
+    HybridPlacementStrategy& hybrid_strategy() { return *m_hybrid_strategy; }
+
+public slots:
+    void update_gpu_tiles_labels(const std::vector<nucleus::vector_tile::PoiTile>& new_tiles, const std::vector<nucleus::tile::Id>& deleted_tiles);
 
 private:
-    
-    
-    void build_glyph_instances_naive_cpu(const uboCameraConfig& cam, float dt);
-
+    void apply_tile_update(const std::vector<nucleus::vector_tile::PoiTile>& new_tiles, const std::vector<nucleus::tile::Id>& deleted_tiles);
+    void draw_instances(
+        const WGPUCommandEncoder& encoder, const WGPUBindGroup& camera_bind_group, WGPUTextureView target_color_view, const WGPUBindGroup& depth_bind_group);
+    void load_icons();
     void ensure_instance_buffer(size_t required);
+    void ensure_leader_line_buffer(size_t required);
     void rebuild_label_bind_group();
-    void parse_atlas_json(const std::filesystem::path& json_path, uint32_t atlas_w, uint32_t atlas_h);
-    
-    inline float move_towards(float current, float target, float max_delta)
-    {
-        if (std::abs(target - current) <= max_delta)
-            return target;
-        return current + (target > current ? max_delta : -max_delta);
-    }
+    void rebuild_leader_line_bind_group();
+    bool upload_font_atlas();
 
     // I didnt see a proper utf8 decode method in utils (maybe I overlooked it)
     // and I didnt weant to use imgui in here where it doesnt belong for a utility method

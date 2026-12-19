@@ -25,6 +25,7 @@
 #include <memory>
 
 #include "cloud/CloudsManager.h"
+#include "nucleus/map_label/setup.h"
 #include "nucleus/tile/SchedulerDirector.h"
 #include "nucleus/tile/setup.h"
 #include "util/SearchService.h"
@@ -70,6 +71,7 @@ public:
     nucleus::tile::TileLoadService* geometry_tile_load_service();
     nucleus::tile::TextureScheduler* ortho_scheduler();
     nucleus::tile::Texture3DScheduler* cloud_scheduler();
+    nucleus::map_label::Scheduler* label_scheduler();
     nucleus::tile::SchedulerDirector* scheduler_director();
     nucleus::tile::TileLoadService* ortho_tile_load_service();
     nucleus::tile::TileLoadService* cloud_tile_load_service();
@@ -87,6 +89,7 @@ private:
     nucleus::tile::setup::GeometrySchedulerHolder m_geometry_scheduler_holder;
     nucleus::tile::setup::TextureSchedulerHolder m_ortho_scheduler_holder;
     nucleus::tile::setup::Texture3DSchedulerHolder m_cloud_scheduler_holder;
+    nucleus::map_label::setup::SchedulerHolder m_label_scheduler_holder;
     std::unique_ptr<nucleus::tile::SchedulerDirector> m_scheduler_director;
     std::unique_ptr<clouds::Manager> m_clous_manager;
     std::unique_ptr<SearchService> m_search_service;
